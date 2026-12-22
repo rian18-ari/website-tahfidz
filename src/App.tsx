@@ -71,6 +71,7 @@ export default function App() {
   const now = new Date();
   const [booting, setBooting] = useState(true);
   const [needsSetup, setNeedsSetup] = useState(false);
+  const [startupError, setStartupError] = useState<string | null>(null);
   const [user, setUser] = useState<AuthUser | null>(null);
 
   const [activeNav, setActiveNav] = useState<NavKey>('dashboard');
@@ -96,9 +97,19 @@ export default function App() {
     async function checkStatus() {
       try {
         const res = await apiRequest<{ needsSetup: boolean }>('/api/auth/status');
-        if (!cancelled) setNeedsSetup(res.needsSetup);
-      } catch {
-        if (!cancelled) setNeedsSetup(false);
+        if (!cancelled) {
+          setNeedsSetup(res.needsSetup);
+          setStartupError(null);
+        }
+      } catch (err) {
+        if (!cancelled) {
+          setNeedsSetup(false);
+          setStartupError(
+            err instanceof Error
+              ? err.message
+              : 'Tidak dapat terhubung ke server atau database.'
+          );
+        }
       } finally {
         if (!cancelled) setBooting(false);
       }
@@ -194,8 +205,10 @@ export default function App() {
     return (
       <AuthScreen
         needsSetup={needsSetup}
+        startupError={startupError}
         onAuthenticated={(authUser) => {
           setNeedsSetup(false);
+          setStartupError(null);
           setUser(authUser);
         }}
       />

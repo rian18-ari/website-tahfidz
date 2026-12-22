@@ -135,26 +135,167 @@ function emptySnapshot(): LocalSnapshot {
   };
 }
 
+const SCHEMA_SQL = `
+CREATE TABLE IF NOT EXISTS pengajar (
+  id SERIAL PRIMARY KEY,
+  nip VARCHAR(40) NOT NULL UNIQUE,
+  nama_lengkap VARCHAR(120) NOT NULL,
+  telepon VARCHAR(30) DEFAULT '',
+  spesialisasi VARCHAR(120) DEFAULT 'Tahfidz & Tajwid',
+  status VARCHAR(20) NOT NULL DEFAULT 'aktif' CHECK (status IN ('aktif', 'nonaktif')),
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE TABLE IF NOT EXISTS users (
+  id SERIAL PRIMARY KEY,
+  nama VARCHAR(120) NOT NULL,
+  email VARCHAR(160) NOT NULL UNIQUE,
+  password_hash TEXT NOT NULL,
+  role VARCHAR(20) NOT NULL CHECK (role IN ('admin', 'pengajar', 'musyrif')),
+  pengajar_id INTEGER REFERENCES pengajar(id) ON DELETE SET NULL,
+  is_active BOOLEAN NOT NULL DEFAULT TRUE,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE TABLE IF NOT EXISTS halaqah (
+  id SERIAL PRIMARY KEY,
+  nama VARCHAR(100) NOT NULL,
+  jenjang VARCHAR(40) NOT NULL,
+  ruang VARCHAR(80) DEFAULT '',
+  jadwal VARCHAR(120) DEFAULT '',
+  pengajar_id INTEGER REFERENCES pengajar(id) ON DELETE SET NULL,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE TABLE IF NOT EXISTS santri (
+  id SERIAL PRIMARY KEY,
+  nis VARCHAR(40) NOT NULL UNIQUE,
+  nama_lengkap VARCHAR(120) NOT NULL,
+  kelas VARCHAR(40) NOT NULL,
+  jenjang VARCHAR(40) NOT NULL,
+  jenis_kelamin VARCHAR(15) NOT NULL DEFAULT 'Laki-laki' CHECK (jenis_kelamin IN ('Laki-laki', 'Perempuan')),
+  wali_nama VARCHAR(120) DEFAULT '',
+  status VARCHAR(20) NOT NULL DEFAULT 'aktif' CHECK (status IN ('aktif', 'nonaktif')),
+  halaqah_id INTEGER REFERENCES halaqah(id) ON DELETE SET NULL,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE TABLE IF NOT EXISTS setoran (
+  id SERIAL PRIMARY KEY,
+  tanggal DATE NOT NULL,
+  santri_id INTEGER NOT NULL REFERENCES santri(id) ON DELETE CASCADE,
+  pengajar_id INTEGER REFERENCES pengajar(id) ON DELETE SET NULL,
+  jenis_setoran VARCHAR(20) NOT NULL CHECK (jenis_setoran IN ('hafalan_baru', 'murojaah')),
+  nama_surah VARCHAR(80) NOT NULL,
+  ayat_awal INTEGER NOT NULL CHECK (ayat_awal >= 1),
+  ayat_akhir INTEGER NOT NULL CHECK (ayat_akhir >= ayat_awal),
+  juz INTEGER NOT NULL CHECK (juz BETWEEN 1 AND 30),
+  halaman NUMERIC(5, 2) NOT NULL CHECK (halaman > 0),
+  nilai VARCHAR(25) NOT NULL CHECK (nilai IN ('Mumtaz', 'Jayyid Jiddan', 'Jayyid', 'Perlu Perbaikan')),
+  catatan TEXT DEFAULT '',
+  created_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE TABLE IF NOT EXISTS target_hafalan (
+  id SERIAL PRIMARY KEY,
+  bulan INTEGER NOT NULL CHECK (bulan BETWEEN 1 AND 12),
+  tahun INTEGER NOT NULL CHECK (tahun BETWEEN 2020 AND 2100),
+  scope_type VARCHAR(20) NOT NULL DEFAULT 'semua' CHECK (scope_type IN ('semua', 'jenjang', 'kelas', 'halaqah', 'santri')),
+  scope_value VARCHAR(100) NOT NULL DEFAULT 'Semua Santri',
+  target_juz NUMERIC(5, 2) NOT NULL DEFAULT 0 CHECK (target_juz >= 0),
+  target_halaman NUMERIC(6, 2) NOT NULL DEFAULT 0 CHECK (target_halaman >= 0),
+  keterangan TEXT DEFAULT '',
+  created_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE TABLE IF NOT EXISTS sessions (
+  token_hash VARCHAR(64) PRIMARY KEY,
+  user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  expires_at TIMESTAMPTZ NOT NULL,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE INDEX IF NOT EXISTS idx_setoran_tanggal ON setoran(tanggal);
+CREATE INDEX IF NOT EXISTS idx_setoran_santri ON setoran(santri_id);
+CREATE INDEX IF NOT EXISTS idx_setoran_jenis ON setoran(jenis_setoran);
+CREATE INDEX IF NOT EXISTS idx_santri_halaqah ON santri(halaqah_id);
+CREATE INDEX IF NOT EXISTS idx_target_period ON target_hafalan(tahun, bulan);
+CREATE INDEX IF NOT EXISTS idx_sessions_user ON sessions(user_id);
+`;
+
+function resolveDatabaseUrl(): string | null {
+  const raw =
+    process.env.DATABASE_URL ||
+    process.env.POSTGRES_URL ||
+    process.env.DATABASE_URL_UNPOOLED ||
+    '';
+  const trimmed = raw.trim();
+  return trimmed.length > 0 ? trimmed : null;
+}
+
+function buildPgPool(rawUrl: string): pg.Pool {
+  let connectionString = rawUrl;
+  let isLocal = rawUrl.includes('localhost') || rawUrl.includes('127.0.0.1');
+
+  try {
+    const parsed = new URL(rawUrl);
+    isLocal = parsed.hostname === 'localhost' || parsed.hostname === '127.0.0.1';
+    // Prevent conflicting sslmode / SCRAM channel_binding options in node-postgres on Vercel
+    parsed.searchParams.delete('sslmode');
+    parsed.searchParams.delete('channel_binding');
+    connectionString = parsed.toString();
+  } catch {
+    // Keep original connectionString if URL constructor cannot parse it
+  }
+
+  const pool = new Pool({
+    connectionString,
+    ssl: isLocal ? false : { rejectUnauthorized: true },
+    max: process.env.VERCEL ? 3 : 10,
+    idleTimeoutMillis: 10000,
+    connectionTimeoutMillis: 15000,
+  });
+
+  pool.on('error', (err) => {
+    console.error('Unexpected PostgreSQL pool error:', err);
+  });
+
+  return pool;
+}
+
+declare global {
+  var _tahfidzPgPool: pg.Pool | undefined;
+  var _tahfidzSchemaReady: Promise<void> | undefined;
+}
+
 class TahfidzStore {
   private pool: pg.Pool | null = null;
   private usePostgres = false;
-  private initPromise: Promise<void> | null = null;
+  private configured = false;
   private dataFile = path.resolve(process.cwd(), '.data', 'tahfidz-db.json');
   private memory: LocalSnapshot = emptySnapshot();
 
-  constructor() {
-    const dbUrl = process.env.DATABASE_URL?.trim();
+  private configureIfNeeded(): void {
+    if (this.configured) return;
+    this.configured = true;
+
+    const dbUrl = resolveDatabaseUrl();
     if (dbUrl) {
       this.usePostgres = true;
-      this.pool = new Pool({
-        connectionString: dbUrl,
-        ssl: dbUrl.includes('localhost') || dbUrl.includes('127.0.0.1') ? false : { rejectUnauthorized: true },
-        max: 10,
-        connectionTimeoutMillis: 15000,
-      });
-      this.pool.on('error', (err) => {
-        console.error('Unexpected PostgreSQL pool error:', err);
-      });
+      if (!global._tahfidzPgPool) {
+        global._tahfidzPgPool = buildPgPool(dbUrl);
+      }
+      this.pool = global._tahfidzPgPool;
+    } else if (process.env.VERCEL) {
+      this.configured = false;
+      throw Object.assign(
+        new Error(
+          'Variabel lingkungan DATABASE_URL belum terbaca di Vercel. Pastikan connection string Neon sudah dipasang di Settings → Environment Variables lalu lakukan Redeploy.'
+        ),
+        { statusCode: 503 }
+      );
     } else {
       this.loadLocal();
     }
@@ -190,6 +331,7 @@ class TahfidzStore {
   }
 
   private saveLocal(): void {
+    if (process.env.VERCEL) return;
     const dir = path.dirname(this.dataFile);
     if (!fs.existsSync(dir)) {
       fs.mkdirSync(dir, { recursive: true });
@@ -198,23 +340,25 @@ class TahfidzStore {
   }
 
   async ensureInitialized(): Promise<void> {
+    this.configureIfNeeded();
     if (!this.usePostgres) return;
-    if (!this.initPromise) {
-      this.initPromise = this.initPostgresSchema();
+    if (!global._tahfidzSchemaReady) {
+      global._tahfidzSchemaReady = this.initPostgresSchema();
     }
-    return this.initPromise;
+    return global._tahfidzSchemaReady;
   }
 
   private async initPostgresSchema(): Promise<void> {
     if (!this.pool) return;
-    const schemaPath = path.resolve(process.cwd(), 'db', 'schema.sql');
-    const ddl = fs.readFileSync(schemaPath, 'utf8');
     try {
-      await this.pool.query(ddl);
+      await this.pool.query(SCHEMA_SQL);
     } catch (err) {
-      this.initPromise = null;
+      global._tahfidzSchemaReady = undefined;
       console.error('PostgreSQL schema initialization failed:', err);
-      throw new Error('Gagal menginisialisasi skema database.', { cause: err });
+      throw Object.assign(
+        new Error('Gagal terhubung ke database Neon PostgreSQL. Periksa kembali connection string DATABASE_URL Anda.'),
+        { statusCode: 503, cause: err }
+      );
     }
   }
 

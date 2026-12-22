@@ -5,12 +5,13 @@ import type { AuthUser } from '../types.ts';
 
 interface AuthScreenProps {
   needsSetup: boolean;
+  startupError?: string | null;
   onAuthenticated: (user: AuthUser) => void;
 }
 
 const LOGIN_IMAGE_URL = '/src/assets/images/tahfidz_login_courtyard_1797920452024.jpg';
 
-export function AuthScreen({ needsSetup, onAuthenticated }: AuthScreenProps) {
+export function AuthScreen({ needsSetup, startupError, onAuthenticated }: AuthScreenProps) {
   const [nama, setNama] = useState('');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
@@ -118,12 +119,12 @@ export function AuthScreen({ needsSetup, onAuthenticated }: AuthScreenProps) {
                 : 'Masukkan email dan kata sandi akun Admin, Pengajar, atau Musyrif Anda.'}
             </p>
 
-            {error && (
+            {(error || startupError) && (
               <div
                 role="alert"
                 className="mt-5 px-4 py-3 rounded-lg bg-rose-50 border border-rose-200 text-sm text-[#BE123C]"
               >
-                {error}
+                {error || startupError}
               </div>
             )}
 

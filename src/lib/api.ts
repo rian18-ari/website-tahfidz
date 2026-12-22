@@ -30,16 +30,33 @@ export async function apiRequest<T>(
   }
 
   const res = await fetch(url, { ...options, headers });
+  const contentType = res.headers.get('content-type') ?? '';
+  const isJson = contentType.includes('application/json');
+
   if (!res.ok) {
     let message = 'Terjadi kesalahan saat memproses data.';
-    try {
-      const body = (await res.json()) as { error?: string };
-      if (body.error) message = body.error;
-    } catch {
-      // keep fallback message
+    if (isJson) {
+      try {
+        const body = (await res.json()) as { error?: string };
+        if (body.error) message = body.error;
+      } catch {
+        // keep fallback message
+      }
+    } else if (res.status === 404) {
+      message = 'Endpoint API tidak ditemukan (404). Pastikan konfigurasi server sudah benar.';
+    } else if (res.status >= 500) {
+      message = `Server gagal merespons (${res.status}). Periksa log server dan koneksi database.`;
     }
     throw new ApiError(message, res.status);
   }
+
+  if (!isJson) {
+    throw new ApiError(
+      'Respons server bukan JSON. Pastikan routing /api mengarah ke fungsi backend.',
+      502
+    );
+  }
+
   return (await res.json()) as T;
 }
 
