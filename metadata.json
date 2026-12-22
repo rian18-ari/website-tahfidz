@@ -1,0 +1,6 @@
+{
+  "name": "Sistem Informasi Tahfidz Pesantren",
+  "description": "Aplikasi manajemen hafalan Al-Qur'an pesantren untuk Admin, Pengajar, dan Musyrif dengan pencatatan setoran, monitoring target, dan laporan Excel/PDF.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
